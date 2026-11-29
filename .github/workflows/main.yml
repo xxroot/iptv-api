@@ -1,4 +1,5 @@
 name: Generate playlist manually
+
 # ⚠️注意：请不要在 fork 的仓库中添加 `on: schedule` 定时任务（cron）。
 # 生成结果只能通过 Pages Artifact、每次运行独立的 Release 或外部端点发布，不得提交回 Git。
 # 如需要频繁更新或定时执行，请使用 Docker、命令行、GUI 或外部对象存储。
@@ -6,16 +7,19 @@ name: Generate playlist manually
 # ⚠️NOTICE: Do NOT add `on: schedule` cron triggers in forked repositories.
 # Publish generated results only through a Pages artifact, a per-run release, or an external endpoint; never commit them to Git.
 # Use Docker, the CLI, the GUI, or external object storage for frequent or scheduled runs.
+
 on:
   workflow_dispatch:
-  # 【官方不建议fork开启定时，需要定时请解除下面注释，UTC时间，0 19 * * * =北京时间03:00】
-  # schedule:
-  #   - cron: '0 19 * * *'
+     schedule:
+        - cron: '0 19 * * *'
+
 permissions:
   contents: read
+
 concurrency:
   group: playlist-release-${{ github.repository }}
   cancel-in-progress: false
+
 jobs:
   generate:
     runs-on: ubuntu-latest
@@ -34,11 +38,17 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 1
-      # --------修复：fork仓库也强制拉取gd分支官方config模板，解决频道过少------------
-      - name: Load upstream gd branch config
+
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Load upstream configuration
+        if: github.repository_owner == 'xxroot'
         run: |
-          git fetch --depth=1 https://github.com/Guovin/iptv-api.git gd
+          git fetch --depth=1 origin gd
           git archive FETCH_HEAD config | tar -x
+
       - name: Record checked-out revision and state key
         id: source
         env:
@@ -49,8 +59,10 @@ jobs:
           echo "state_key=playlist-state-v1-${RUNNER_OS}-${CONFIG_HASH}-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/iptv-config-before"
           cp -a config/. "$RUNNER_TEMP/iptv-config-before/"
+
       - name: Remove generated files from the checkout
         run: rm -rf -- output release-assets
+
       - name: Restore result history
         id: restore-state
         uses: actions/cache/restore@v4
@@ -60,19 +72,23 @@ jobs:
             output/data/frozen.gz
           key: ${{ steps.source.outputs.state_key }}
           restore-keys: ${{ steps.source.outputs.state_prefix }}
+
       - name: Set up Python 3.14
         uses: actions/setup-python@v6
         with:
           python-version: '3.14'
           update-environment: true
           cache: pipenv
+
       - name: Install FFmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip pipenv
           pipenv --python 3.14
           pipenv install --deploy
+
       - name: Generate playlist results
         id: generate
         env:
@@ -81,6 +97,7 @@ jobs:
           pages_base_url="${PAGES_BASE_URL%/}"
           echo "pages_base_url=$pages_base_url" >> "$GITHUB_OUTPUT"
           IPTV_API_ARTIFACT_BASE_URL="$pages_base_url" pipenv run dev
+
       - name: Create release metadata
         id: release
         run: |
@@ -90,6 +107,7 @@ jobs:
           echo "tag=${release_metadata[0]}" >> "$GITHUB_OUTPUT"
           echo "title=${release_metadata[1]}" >> "$GITHUB_OUTPUT"
           echo "generated_at=${release_metadata[2]}" >> "$GITHUB_OUTPUT"
+
       - name: Prepare public release assets
         id: assets
         run: |
@@ -102,10 +120,12 @@ jobs:
             --pages-destination pages-site \
             --pages-base-url "${{ steps.generate.outputs.pages_base_url }}"
           echo "final_file=$final_file" >> "$GITHUB_OUTPUT"
+
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v4
         with:
           path: pages-site
+
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:
@@ -113,6 +133,7 @@ jobs:
           path: release-assets
           if-no-files-found: error
           retention-days: 1
+
       - name: Report non-persistent configuration changes
         run: |
           if ! diff -qr "$RUNNER_TEMP/iptv-config-before" config >/dev/null; then
@@ -124,16 +145,19 @@ jobs:
               echo "The workflow intentionally did not commit those changes. Use Docker, CLI, or the GUI when this state must persist."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
       - name: Check that Git history was not changed
         env:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+
       - name: Detect reusable result state
         id: result-state
         run: |
           if [[ -f output/data/cache.gz || -f output/data/frozen.gz ]]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
           fi
+
       - name: Save result history
         if: steps.result-state.outputs.available == 'true' && steps.restore-state.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -142,6 +166,7 @@ jobs:
             output/data/cache.gz
             output/data/frozen.gz
           key: ${{ steps.source.outputs.state_key }}
+
       - name: Add subscription links to summary
         env:
           PAGES_BASE: ${{ steps.generate.outputs.pages_base_url }}
@@ -193,11 +218,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Configure GitHub Pages
-        id: pages
-        uses: actions/configure-pages@v5
-        with:
-          enablement: false
       - name: Deploy GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
@@ -215,6 +235,7 @@ jobs:
         with:
           name: playlist-release-assets-${{ needs.generate.outputs.release_tag }}
           path: release-assets
+
       - name: Publish playlist release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -223,11 +244,6 @@ jobs:
           RELEASE_TITLE: ${{ needs.generate.outputs.release_title }}
           SOURCE_SHA: ${{ needs.generate.outputs.source_sha }}
         run: |
-          if [[ -z "${PAGES_BASE}" ]];then
-            echo "Pages环境变量为空，终止Release构建"
-            exit 1
-          fi
-
           release_title="$RELEASE_TITLE"
           pages_link="<a href=\"$PAGES_BASE\" target=\"_blank\" rel=\"noopener noreferrer\">打开 GitHub Pages 结果页面 / Open GitHub Pages results page</a>"
           printf -v release_notes '%s\n\n%s\n\n%s' \
@@ -241,25 +257,15 @@ jobs:
               "$pages_link"
           fi
 
-          # 过滤0字节空文件，修复Bad Content‑Length
-          mapfile -d '' local_assets < <(find release-assets -maxdepth 1 -type f -size +0 -print0 | sort -z)
-
-          # 先创建release，不带附件
-          gh release create "$RELEASE_TAG" \
+          mapfile -d '' local_assets < <(find release-assets -maxdepth 1 -type f -print0 | sort -z)
+          gh release create "$RELEASE_TAG" "${local_assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$SOURCE_SHA" \
             --title "$release_title" \
             --notes "$release_notes" \
             --prerelease
 
-          # 循环逐个上传附件
-          for file in "${local_assets[@]}"; do
-            echo "正在上传附件：$file"
-            gh release upload "$RELEASE_TAG" "$file" --repo "$GITHUB_REPOSITORY" --clobber
-          done
-
-          # 校验上传结果
-          find release-assets -maxdepth 1 -type f -size +0 -printf '%f\n' | sort > /tmp/local-assets.txt
+          find release-assets -maxdepth 1 -type f -printf '%f\n' | sort > /tmp/local-assets.txt
           gh release view "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --json assets \
